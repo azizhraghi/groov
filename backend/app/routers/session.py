@@ -13,8 +13,10 @@ from app.models import (
     SessionEvalRequest,
     SessionEvalResponse,
 )
-from app.services.evaluator_service import evaluate_message
-from app.services.orchestrator_service import run_pipeline, evaluate_explanation, evaluate_session, analyze_emotion, detect_struggle
+from app.services.evaluator_service import evaluate_message, evaluate_explanation, evaluate_session
+from app.services.orchestrator_service import run_pipeline
+from app.services.emotion_service import analyze_emotion, detect_struggle
+from app.services.document_service import run_ingestion, get_rag_status, set_rag_status
 from app.services.session_store import get_or_create_session, save_session, load_user_session
 from app.services.auth_service import verify_token
 
@@ -22,8 +24,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/session", tags=["session"])
 
-# Track RAG ingestion status per session
-_rag_status = {}   # session_id -> {"status": "processing"|"ready"|"error", "filename": str}
+
 
 
 @router.post("/respond", response_model=SessionRespondResponse)
@@ -170,80 +171,7 @@ async def load_session(authorization: str = Header(default="")):
     return {"found": False}
 
 
-# ═══════════════════════════════════════════════════════════════
-#  PDF UPLOAD & RAG — Ingest Lecture Notes (Background Thread)
-# ═══════════════════════════════════════════════════════════════
 
-def _run_ingestion(save_path: str, session_id: str, filename: str):
-    """Run heavy RAG ingestion in a background thread so the API responds fast."""
-    try:
-        from app.rag.ingest import ingest_pdf
-        logger.info(f"[BG] Starting RAG ingestion for {filename}...")
-        ingest_pdf(save_path)
-
-        # Mark session as RAG-ready
-        session = get_or_create_session(session_id)
-        session["has_rag_context"] = True
-
-        # Auto-detect topic from first page of PDF
-        detected_topic = _extract_topic_from_pdf(save_path)
-        if detected_topic:
-            session["auto_topic"] = detected_topic
-            _rag_status[session_id] = {"status": "ready", "filename": filename, "detected_topic": detected_topic}
-            logger.info(f"[BG] RAG ingestion complete. Detected topic: '{detected_topic}'")
-        else:
-            _rag_status[session_id] = {"status": "ready", "filename": filename}
-            logger.info(f"[BG] RAG ingestion complete for {filename}")
-    except Exception as e:
-        _rag_status[session_id] = {"status": "error", "filename": filename, "error": str(e)}
-        logger.error(f"[BG] RAG ingestion failed for {filename}: {e}")
-
-
-def _extract_topic_from_pdf(pdf_path: str) -> str:
-    """Extract the main subject/topic from the first page of the PDF."""
-    try:
-        from app.rag.pdf_utils import extract_text_from_pdf
-        pages = extract_text_from_pdf(pdf_path)
-        if not pages:
-            return ""
-
-        # Take first page text (and a bit of second page if available)
-        first_page_text = pages[0].get("text", "")[:800]
-        if len(pages) > 1:
-            first_page_text += "\n" + pages[1].get("text", "")[:400]
-
-        if not first_page_text.strip():
-            return ""
-
-        # Use Ollama to extract the topic
-        import asyncio
-        from app.services.llm_service import call_ollama
-
-        prompt = f"""Read the following excerpt from a course document and identify the MAIN SUBJECT or TOPIC being taught. 
-Return ONLY the topic name in a few words (e.g., "Sequence Diagrams in UML", "Cell Biology", "Linear Algebra").
-Do NOT explain anything. Just the topic name.
-
-Document excerpt:
-{first_page_text}
-
-Topic name:"""
-
-        # Run async function from sync context
-        loop = asyncio.new_event_loop()
-        topic = loop.run_until_complete(call_ollama(prompt))
-        loop.close()
-
-        # Clean up the response
-        topic = topic.strip().strip('"').strip("'").strip(".")
-        # Take just the first line in case model rambles
-        topic = topic.split("\n")[0].strip()
-        if len(topic) > 80:
-            topic = topic[:80]
-
-        return topic
-    except Exception as e:
-        logger.error(f"Topic extraction failed: {e}")
-        return ""
 
 
 @router.post("/upload")
@@ -268,9 +196,9 @@ async def upload_notes(
     session["pdf_filename"] = file.filename
 
     # Start ingestion in background thread — respond immediately
-    _rag_status[session_id] = {"status": "processing", "filename": file.filename}
+    set_rag_status(session_id, {"status": "processing", "filename": file.filename})
     thread = threading.Thread(
-        target=_run_ingestion,
+        target=run_ingestion,
         args=(save_path, session_id, file.filename),
         daemon=True,
     )
@@ -289,7 +217,7 @@ async def upload_notes(
 @router.get("/upload-status")
 async def upload_status(session_id: str):
     """Check if the RAG ingestion is done."""
-    info = _rag_status.get(session_id, {"status": "none"})
+    info = get_rag_status(session_id)
     return info
 
 
