@@ -36,13 +36,13 @@ groov/
 │   │   ├── services/        # Core business logic (LLM orchestration, auth)
 │   │   ├── rag/             # Document processing and FAISS vector store logic
 │   │   └── prompts/         # System prompts for distinct AI personas
-│   ├── frontend/            # Static assets and frontend UI
-│   │   ├── index.html       # Landing page
-│   │   ├── lobby.html       # Study session lobby
-│   │   ├── auth.html        # Authentication UI
-│   │   ├── app.js           # Core frontend logic
-│   │   └── style.css        # UI styling
 │   └── requirements.txt     # Python dependencies
+├── frontend/                # Static assets and frontend UI
+│   ├── index.html           # Landing page
+│   ├── lobby.html           # Study session lobby
+│   ├── auth.html            # Authentication UI
+│   ├── app.js               # Core frontend logic
+│   └── style.css            # UI styling
 └── README.md                # Project documentation
 ```
 
